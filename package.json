@@ -8,7 +8,9 @@
     "start": "next start",
     "lint": "eslint .",
     "grant:staff": "node --env-file=.env.local scripts/grant-staff.mjs",
-    "migrate:access-control": "node --env-file=.env.local scripts/migrate-access-control.mjs"
+    "migrate:access-control": "node --env-file=.env.local scripts/migrate-access-control.mjs",
+    "installments:expire": "node --env-file=.env.local scripts/run-installment-expiry.mjs",
+    "installments:expire:dry-run": "node --env-file=.env.local scripts/run-installment-expiry.mjs --dry-run"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.1",

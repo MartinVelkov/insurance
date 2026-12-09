@@ -15,7 +15,11 @@
 - Ръчна корекция на дата и сума преди запис.
 - Досие на клиента с автомобили, полици, вноски и история.
 - Редакция на телефон без промяна на вътрешния client ID и без загуба на свързаните записи.
-- Статуси: предстояща, просрочена, платена.
+- Статуси на вноски: предстояща/просрочена, платена, ръчно приключена и автоматично приключена след 15 дни.
+- Възстановяване на приключена вноска с audit history и изключване от автоматичното приключване.
+- Подновяване на полица чрез транзакционно създаване на нов запис и запазване на историята.
+- BGTOLL проверка на винетка при добавяне на автомобил, подновяване и ръчно обновяване.
+- Официална ръчна проверка на ГТП без автоматизиране на CAPTCHA или недокументирани интерфейси.
 - Отбелязване на плащане и отмяна на погрешно плащане.
 - Редакция на падеж след запис с audit log.
 - Google OAuth е отделен от Firebase login.
@@ -191,7 +195,16 @@ Rules забраняват всякакъв client-side достъп до таз
 {
   clientId: string,
   registrationNumber: string,
-  normalizedRegistrationNumber: string
+  normalizedRegistrationNumber: string,
+  vignetteValidityDateFrom?: string,
+  vignetteValidityDateTo?: string,
+  vignettePrice?: number,
+  vignetteCurrency?: string,
+  vignetteNumber?: string,
+  vignetteStatus?: string,
+  vignetteStatusBoolean?: boolean,
+  vignetteCheckedAt?: string,
+  vignetteCheckStatus?: "active" | "no_active"
 }
 ```
 
@@ -208,7 +221,8 @@ Rules забраняват всякакъв client-side достъп до таз
   totalAmount: number,
   currency: "EUR" | "BGN",
   installmentCount: number,
-  periodMonths: number
+  periodMonths: number,
+  previousPolicyId?: string
 }
 ```
 
@@ -224,17 +238,91 @@ Rules забраняват всякакъв client-side достъп до таз
   dueDate: "YYYY-MM-DD",
   amount: number,
   currency: "EUR" | "BGN",
-  paymentStatus: "pending" | "paid",
+  paymentStatus: "pending" | "paid" | "closed" | "expired",
   paidAt: string | null,
+  closedAt?: string | null,
+  closedBy?: string | null,
+  closeReason?: string | null,
+  expiredAt?: string | null,
+  expiredBy?: string | null,
+  autoExpiryExcluded: boolean,
   googleEventId: string | null,
   calendarSyncStatus: "not_synced" | "synced" | "error",
   calendarSyncError: string | null
 }
 ```
 
+- `pending`: предстояща или просрочена вноска, която участва в активните напомняния.
+- `paid`: плащането е получено в клона.
+- `closed`: служител я е приключил ръчно; записват се служителят, датата и причината.
+- `expired`: ежедневната backend задача я е приключила 15 календарни дни след падежа.
+
+`closed` и `expired` не се броят като получени плащания и не участват в активните напомняния. Възстановяването им задава `autoExpiryExcluded: true`, така че стара вноска не се приключва отново автоматично.
+
 ### `auditLogs/{id}`
 
 Записва служителя, действието, типа и ID на записа, клиента, `before`, `after` и timestamp.
+
+### Ежедневно автоматично приключване на вноски
+
+Старите записи не изискват backfill: заявката не филтрира `autoExpiryExcluded == false`, а пропуска само документи, където стойността е изрично `true`. Това включва legacy записи, в които полето липсва.
+
+1. Deploy-нете новия Firestore composite index:
+
+   ```bash
+   firebase deploy --only firestore:indexes
+   ```
+
+2. Създайте дълъг случаен секрет и задайте `INSTALLMENT_EXPIRY_CRON_SECRET` в production environment-а на приложението. Задайте същата стойност като HTTP `Authorization: Bearer <secret>` header в Cloud Scheduler; не поставяйте секрета в URL или в публичен файл.
+
+3. В Google Cloud Console → Cloud Scheduler създайте HTTP job:
+   - URL: `https://<домейн-на-приложението>/api/cron/expire-installments`
+   - Method: `POST`
+   - Schedule: `5 0 * * *`
+   - Time zone: `Europe/Sofia`
+   - Header: `Authorization: Bearer <същият-секрет>`
+
+   Или създайте задачу през gcloud CLI:
+
+   ```bash
+   export INSTALLMENT_EXPIRY_CRON_SECRET="$(openssl rand -hex 32)"
+   gcloud scheduler jobs create http expire-installments \
+     --location="<CLOUD_SCHEDULER_REGION>" \
+     --schedule="5 0 * * *" \
+     --time-zone="Europe/Sofia" \
+     --uri="https://<APP_DOMAIN>/api/cron/expire-installments" \
+     --http-method=POST \
+     --update-headers="Authorization=Bearer ${INSTALLMENT_EXPIRY_CRON_SECRET},Content-Type=application/json"
+   ```
+
+   Задайте същото генерирано secret и в production environment-а на приложението преди създаването на job-а.
+
+   Endpoint-ът обработва `pending` вноски с падеж до днешната дата минус 15 календарни дни според `Europe/Sofia`, включително стари записи без `autoExpiryExcluded`. Използва пагинация, транзакции и един audit запис за всяка вноска. Проверете Cloud Scheduler execution logs и HTTP отговора за броя проверени/приключени/пропуснати вноски, грешките в базата и успешните, пропуснатите и неуспешните Calendar операции.
+
+Локално стартирайте `npm run dev`, задайте `INSTALLMENT_EXPIRY_CRON_SECRET` в `.env.local`, след което:
+
+```bash
+npm run installments:expire:dry-run
+npm run installments:expire
+```
+
+И двете команди изпращат заявка към същия backend обработчик; dry-run показва ID, падеж и сума, без промени във Firestore. Ако backend не слуша на `http://localhost:3000`, задайте `INSTALLMENT_EXPIRY_ENDPOINT`.
+
+Администраторите могат да стартират същата обработка от бутона **„Обработи просрочените вноски“** на работното табло. Обработката не се изпълнява при зареждане на досието.
+
+`POST /api/cron/expire-installments` е защитен със споделения секрет. Извикването му не изисква служителски Firebase токен.
+
+Приключени вноски с неуспешна синхронизация могат да бъдат повторно обработени от бутона **„Повтори Calendar синхронизация“** на таблото. Той използва `POST /api/installments/calendar-retry`, обработва само `closed`/`expired` записи със sync error и е отделен от expiry job. Вноски без `googleEventId` пропуска Calendar API; за събития, които Google вече е изтрил, кодът потвърждава достъпа до календара и изчиства остарелия ID.
+
+След промяна на Firestore composite indexes ги публикувайте с `firebase deploy --only firestore:indexes`.
+
+### Външни проверки на автомобил
+
+- BGTOLL проверката се извършва от backend-а при добавяне на автомобил, създаване на нов автомобил за полица, подновяване и ръчно обновяване през `POST /api/vehicles/{id}/vignette`. При временна техническа грешка запазените данни за винетката не се изтриват.
+- Данните за оригиналните часове се пазят отделно в `vignetteValidityDateFrom`/`vignetteValidityDateTo`, а `vignetteStartDate`/`vignetteEndDate` остават съвместими с текущите екрани.
+- В публичната страница на ИА „Автомобилна администрация“ за ГТП има интерактивна проверка с CAPTCHA; не е открита публикувана API спецификация за проверка по VIN/регистрационен номер. Приложението отваря официалния портал и продължава да позволява ръчно редактиране на датите:
+  - https://www.rta.government.bg/services/check-inspection/index.html
+  - https://public-eis.rta.government.bg/public-vehicle-check/vin-check?lang=bg
 
 ## 5. Падежи
 
@@ -271,6 +359,8 @@ Rules забраняват всякакъв client-side достъп до таз
 ```
 
 Събитията са all-day на датата на падежа. Бизнес часовата зона е `Europe/Sofia`; при all-day event Google Calendar използва календарната дата и не се допуска UTC изместване на деня.
+
+Приключването update-ва съществуващо събитие с изключени reminders. Ако липсва както календарно събитие, така и неговият ID, синхронизацията се пропуска без Google API заявка. Calendar грешките не отменят успешно приключена вноска; запазените sync errors могат да бъдат повторени през административния бутон.
 
 ## 7. Сигурност
 

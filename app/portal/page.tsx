@@ -426,9 +426,16 @@ export default function CustomerPortalPage() {
 
                           const remaining = Math.max(
                             0,
-                            policy.totalAmount -
-                              paidAmount,
+                            installments
+                              .filter((installment) => installment.paymentStatus === "pending")
+                              .reduce((sum, installment) => sum + installment.amount, 0),
                           );
+                          const closedAmount = installments
+                            .filter((installment) =>
+                              installment.paymentStatus === "closed" ||
+                              installment.paymentStatus === "expired",
+                            )
+                            .reduce((sum, installment) => sum + installment.amount, 0);
 
                           const today =
                             todayInSofia();
@@ -477,12 +484,17 @@ export default function CustomerPortalPage() {
                                       2,
                                     )}{" "}
                                     {policy.currency} ·
-                                    Остава:{" "}
+                                    Активно задължение:{" "}
                                     {remaining.toFixed(
                                       2,
                                     )}{" "}
                                     {policy.currency}
                                   </p>
+                                  {closedAmount > 0 && (
+                                    <p className="text-muted-foreground">
+                                      Приключени (не са получени): {closedAmount.toFixed(2)} {policy.currency}
+                                    </p>
+                                  )}
                                 </div>
                               </div>
 
@@ -509,6 +521,16 @@ export default function CustomerPortalPage() {
                                               variant:
                                                 "success" as const,
                                             }
+                                          : installment.paymentStatus === "closed"
+                                            ? {
+                                                label: "Приключена",
+                                                variant: "outline" as const,
+                                              }
+                                            : installment.paymentStatus === "expired"
+                                              ? {
+                                                  label: "Автоматично приключена",
+                                                  variant: "outline" as const,
+                                                }
                                           : installment.dueDate <
                                               today
                                             ? {

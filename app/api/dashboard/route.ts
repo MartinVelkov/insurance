@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { applyEmployeeScope, authErrorResponse, requireAccessibleDocument, requireEmployee } from "@/lib/auth-server";
+import { applyEmployeeScope, authErrorResponse, canAccessRecord, requireEmployee } from "@/lib/auth-server";
 import { db } from "@/lib/firebase/admin";
 import type { QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { addIsoDays, todayInSofia } from "@/lib/time";
@@ -22,33 +22,44 @@ export async function GET(request: NextRequest) {
     ]);
 
     const installmentRows = [...upcomingSnap.docs, ...overdueSnap.docs];
-    const policyIds = [...new Set(installmentRows.map((d) => d.data().policyId as string))];
+    const policyIds = [...new Set(installmentRows.map((d) => d.data().policyId as string).filter(Boolean))];
     const clientIds = [...new Set([
       ...installmentRows.map((d) => d.data().clientId as string),
       ...expiringSnap.docs.map((d) => d.data().clientId as string),
       ...expiringGtpSnap.docs.map((d) => d.data().clientId as string),
       ...expiringVignetteSnap.docs.map((d) => d.data().clientId as string),
-    ])];
-    const vehicleIds = [...new Set([...installmentRows.map((d) => d.data().vehicleId as string), ...expiringSnap.docs.map((d) => d.data().vehicleId as string)])];
+    ].filter(Boolean))];
+    const vehicleIds = [...new Set([
+      ...installmentRows.map((d) => d.data().vehicleId as string),
+      ...expiringSnap.docs.map((d) => d.data().vehicleId as string),
+      ...expiringGtpSnap.docs.map((d) => d.id),
+      ...expiringVignetteSnap.docs.map((d) => d.id),
+    ].filter(Boolean))];
 
     const [policyDocs, clientDocs, vehicleDocs] = await Promise.all([
-      Promise.all(policyIds.map((id) => requireAccessibleDocument("policies", id, employee))),
-      Promise.all(clientIds.map((id) => requireAccessibleDocument("clients", id, employee))),
-      Promise.all(vehicleIds.map((id) => requireAccessibleDocument("vehicles", id, employee))),
+      policyIds.length
+        ? db.getAll(...policyIds.map((id) => db.collection("policies").doc(id)))
+        : Promise.resolve([]),
+      clientIds.length
+        ? db.getAll(...clientIds.map((id) => db.collection("clients").doc(id)))
+        : Promise.resolve([]),
+      vehicleIds.length
+        ? db.getAll(...vehicleIds.map((id) => db.collection("vehicles").doc(id)))
+        : Promise.resolve([]),
     ]);
-    const policyMap = new Map(policyDocs.filter((d) => d.exists).map((d) => [d.id, d.data()!]));
-    const clientMap = new Map(clientDocs.filter((d) => d.exists).map((d) => [d.id, d.data()!]));
-    const vehicleMap = new Map(vehicleDocs.filter((d) => d.exists).map((d) => [d.id, d.data()!]));
+    const policyMap = new Map(policyDocs.filter((d) => d.exists && canAccessRecord(employee, d.data())).map((d) => [d.id, d.data()!]));
+    const clientMap = new Map(clientDocs.filter((d) => d.exists && canAccessRecord(employee, d.data())).map((d) => [d.id, d.data()!]));
+    const vehicleMap = new Map(vehicleDocs.filter((d) => d.exists && canAccessRecord(employee, d.data())).map((d) => [d.id, d.data()!]));
 
     const enrich = (doc: QueryDocumentSnapshot) => {
       const i = doc.data(); const p = policyMap.get(i.policyId); const c = clientMap.get(i.clientId); const v = vehicleMap.get(i.vehicleId);
-      return { id: doc.id, dueDate: i.dueDate, amount: i.amount, currency: i.currency, sequence: i.sequence, totalCount: i.totalCount, clientPhone: c?.phone ?? "—", registrationNumber: v?.registrationNumber ?? "—", policyNumber: p?.policyNumber ?? "—" };
+      return { id: doc.id, installmentId: doc.id, clientId: i.clientId, vehicleId: i.vehicleId, policyId: i.policyId, dueDate: i.dueDate, amount: i.amount, currency: i.currency, sequence: i.sequence, totalCount: i.totalCount, clientPhone: c?.phone ?? "—", registrationNumber: v?.registrationNumber ?? "—", policyNumber: p?.policyNumber ?? "—" };
     };
 
-    const expiring = expiringSnap.docs.map((doc) => { const p = doc.data(); return { id: doc.id, endDate: p.endDate, policyNumber: p.policyNumber, registrationNumber: vehicleMap.get(p.vehicleId)?.registrationNumber ?? "—", clientPhone: clientMap.get(p.clientId)?.phone ?? "—" }; });
+    const expiring = expiringSnap.docs.map((doc) => { const p = doc.data(); return { id: doc.id, policyId: doc.id, clientId: p.clientId, vehicleId: p.vehicleId, endDate: p.endDate, policyNumber: p.policyNumber, registrationNumber: vehicleMap.get(p.vehicleId)?.registrationNumber ?? "—", clientPhone: clientMap.get(p.clientId)?.phone ?? "—" }; });
     const expiringVehicleRows = (docs: QueryDocumentSnapshot[], endDateField: "gtpEndDate" | "vignetteEndDate") => docs.map((doc) => {
       const vehicle = doc.data();
-      return { id: doc.id, endDate: vehicle[endDateField], registrationNumber: vehicle.registrationNumber, clientPhone: clientMap.get(vehicle.clientId)?.phone ?? "—" };
+      return { id: doc.id, clientId: vehicle.clientId, vehicleId: doc.id, endDate: vehicle[endDateField], registrationNumber: vehicle.registrationNumber, clientPhone: clientMap.get(vehicle.clientId)?.phone ?? "—" };
     });
 
     return Response.json({

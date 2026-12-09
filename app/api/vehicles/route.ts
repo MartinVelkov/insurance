@@ -3,6 +3,7 @@ import { z } from "zod";
 import { applyEmployeeScope, authErrorResponse, employeeRecordFields, requireAccessibleDocument, requireEmployee } from "@/lib/auth-server";
 import { db } from "@/lib/firebase/admin";
 import { normalizeRegistrationNumber } from "@/lib/normalizers";
+import { checkAndSaveVignette } from "@/lib/bgtoll";
 
 export async function GET(request: NextRequest) {
   try {
@@ -35,7 +36,13 @@ export async function POST(request: NextRequest) {
     const now = new Date().toISOString();
     const ref = db.collection("vehicles").doc();
     await ref.set({ ...employeeRecordFields(employee), clientId: body.clientId, registrationNumber: body.registrationNumber.trim().toUpperCase(), normalizedRegistrationNumber, createdAt: now, updatedAt: now, updatedBy: employee.uid });
-    return Response.json({ id: ref.id }, { status: 201 });
+    let vignetteCheck: "active" | "no_active" | "error" = "error";
+    try {
+      vignetteCheck = (await checkAndSaveVignette(ref.id, employee)).status;
+    } catch (error) {
+      console.error(`BGTOLL check failed after vehicle creation (${ref.id}):`, error);
+    }
+    return Response.json({ id: ref.id, vignetteCheck }, { status: 201 });
   } catch (error) {
     const auth = authErrorResponse(error); if (auth) return auth;
     if (error instanceof z.ZodError) return Response.json({ error: "Невалидни данни за автомобила." }, { status: 400 });

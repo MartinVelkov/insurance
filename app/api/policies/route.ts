@@ -6,6 +6,7 @@ import { normalizeBulgarianPhone, normalizePolicyNumber, normalizeRegistrationNu
 import { sumInstallments } from "@/lib/installments";
 import { syncInstallmentToCalendar } from "@/lib/calendar-sync";
 import { getOneYearEndDate } from "@/lib/time";
+import { checkAndSaveVignette } from "@/lib/bgtoll";
 
 const optionalIsoDate = z.union([
   z.literal(""),
@@ -87,10 +88,12 @@ export async function POST(request: NextRequest) {
     }
 
     let vehicleId: string;
+    let createdVehicle = false;
     const existingVehicle = await applyEmployeeScope(db.collection("vehicles"), employee).where("clientId", "==", clientId).where("normalizedRegistrationNumber", "==", normalizedRegistrationNumber).limit(1).get();
     if (existingVehicle.empty) {
       const ref = db.collection("vehicles").doc(); vehicleId = ref.id;
       await ref.set({ ...employeeRecordFields(employee), clientId, registrationNumber: data.registrationNumber.trim().toUpperCase(), normalizedRegistrationNumber, ...vehicleDetails, createdAt: now, updatedAt: now, updatedBy: employee.uid });
+      createdVehicle = true;
     } else {
       vehicleId = existingVehicle.docs[0].id;
       if (Object.keys(vehicleDetails).length > 0) {
@@ -105,7 +108,7 @@ export async function POST(request: NextRequest) {
     const installmentIds: string[] = [];
     for (const item of data.installments) {
       const ref = db.collection("installments").doc(); installmentIds.push(ref.id);
-      batch.set(ref, { ...employeeRecordFields(employee), policyId: policyRef.id, clientId, vehicleId, sequence: item.sequence, totalCount: item.totalCount, dueDate: item.dueDate, amount: item.amount, currency: item.currency, paymentStatus: "pending", paidAt: null, googleEventId: null, googleCalendarId: null, calendarSyncStatus: "not_synced", calendarSyncError: null, createdAt: now, updatedAt: now, updatedBy: employee.uid });
+      batch.set(ref, { ...employeeRecordFields(employee), policyId: policyRef.id, clientId, vehicleId, sequence: item.sequence, totalCount: item.totalCount, dueDate: item.dueDate, amount: item.amount, currency: item.currency, paymentStatus: "pending", paidAt: null, autoExpiryExcluded: false, googleEventId: null, googleCalendarId: null, calendarSyncStatus: "not_synced", calendarSyncError: null, createdAt: now, updatedAt: now, updatedBy: employee.uid });
     }
     const auditRef = db.collection("auditLogs").doc();
     batch.set(auditRef, { ...employeeRecordFields(employee), actorUid: employee.uid, actorEmail: employee.email, action: "Създадена полица", entityType: "policy", entityId: policyRef.id, subjectClientId: clientId, after: { policyNumber: data.policyNumber, registrationNumber: data.registrationNumber, totalAmount: data.totalAmount, currency: data.currency }, createdAt: now });
@@ -130,7 +133,16 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    return Response.json({ policyId: policyRef.id, clientId, calendar: { synced, failed, skipped: canSync ? 0 : installmentIds.length } }, { status: 201 });
+    let vignetteCheck: "active" | "no_active" | "error" | "skipped" = "skipped";
+    if (createdVehicle) {
+      try {
+        vignetteCheck = (await checkAndSaveVignette(vehicleId, employee)).status;
+      } catch (error) {
+        vignetteCheck = "error";
+        console.error(`BGTOLL check failed after vehicle creation (${vehicleId}):`, error);
+      }
+    }
+    return Response.json({ policyId: policyRef.id, clientId, calendar: { synced, failed, skipped: canSync ? 0 : installmentIds.length }, vignetteCheck }, { status: 201 });
   } catch (error) {
     const auth = authErrorResponse(error); if (auth) return auth;
     if (error instanceof z.ZodError) return Response.json({ error: "Невалидни данни за полицата.", details: (error as z.ZodError).issues }, { status: 400 });

@@ -30,3 +30,9 @@ service-account*.json
 
 # OS
 .DS_Store
+# Sensitive credentials
+.env
+.env.*
+!.env.example
+serviceAccountKey.json
+html.html

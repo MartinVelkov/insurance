@@ -1,6 +1,6 @@
 export type Currency = "EUR" | "BGN";
-export type PaymentStatus = "pending" | "paid";
-export type EffectiveInstallmentStatus = "upcoming" | "overdue" | "paid";
+export type PaymentStatus = "pending" | "paid" | "closed" | "expired";
+export type EffectiveInstallmentStatus = "upcoming" | "overdue" | PaymentStatus;
 export type SyncStatus = "not_synced" | "synced" | "error";
 
 export interface Employee {
@@ -48,6 +48,15 @@ export interface Vehicle {
   gtpEndDate?: string;
   vignetteStartDate?: string;
   vignetteEndDate?: string;
+  vignetteValidityDateFrom?: string;
+  vignetteValidityDateTo?: string;
+  vignettePrice?: number;
+  vignetteCurrency?: string;
+  vignetteNumber?: string;
+  vignetteStatus?: string;
+  vignetteStatusBoolean?: boolean;
+  vignetteCheckedAt?: string;
+  vignetteCheckStatus?: "active" | "no_active";
   registrationCertificateNumber?: string;
   locationId: string;
   employeeId: string;
@@ -70,6 +79,7 @@ export interface Policy {
   currency: Currency;
   installmentCount: number;
   periodMonths: number;
+  previousPolicyId?: string;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -88,6 +98,12 @@ export interface Installment {
   currency: Currency;
   paymentStatus: PaymentStatus;
   paidAt: string | null;
+  closedAt?: string | null;
+  closedBy?: string | null;
+  closeReason?: string | null;
+  expiredAt?: string | null;
+  expiredBy?: string | null;
+  autoExpiryExcluded?: boolean;
   googleEventId: string | null;
   googleCalendarId?: string | null;
   calendarSyncStatus: SyncStatus;
